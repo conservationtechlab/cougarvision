@@ -30,7 +30,7 @@ The file **cougarvision_env.yml** describes the python version and various depen
 ```
 conda env create -f cougarvision_env.yml
 
-conda activate cougarvision_env44
+conda activate cougarvision_env
 
 conda env list
 ```
