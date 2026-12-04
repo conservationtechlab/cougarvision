@@ -50,7 +50,7 @@ import os
 import requests
 import numpy as np
 from cougarvision_utils.fetch_emails import (imap_setup, fetch_emails,
-                                           extractAttachments)
+                                             extractAttachments)
 
 
 def request_strikeforce(username, auth_token, base, request, parameters):
@@ -193,6 +193,12 @@ def fetch_image_email(config):
 
     Returns rows in the same ['id', 'url', 'file path'] format as
     fetch_image_api so detect() can take them unchanged.
+
+    Args:
+        config(ConfigInfo): Unpacked config string values.
+
+    Returns:
+        np.array: GardePro scraped image metadata.
     """
     try:
         mail = imap_setup(config.gardepro_imap_host, config.gardepro_email,
@@ -211,8 +217,19 @@ def fetch_image_email(config):
 
 
 def fetch_all_images(config):
-    """Strikeforce and/or GardePro images, per config, in one array for detect()."""
-    images = fetch_image_api(config) if config.use_strikeforce else np.array([])
+    """Run fetch for both Strikeforce and/or GardePro.
+
+    Args:
+        config(ConfigInfo): Unpacked config string values.
+
+    Returns:
+        list: List of images.
+    """
+    images = (
+        fetch_image_api(config)
+        if config.use_strikeforce
+        else np.array([])
+    )
     email_images = (fetch_image_email(config) if config.use_gardepro
                     else np.array([]))
     if len(email_images) == 0:
