@@ -41,7 +41,7 @@ def smtp_setup(username, password, host):
     return smtp_server
 
 
-def send_alert(config, alert, img, dev, prob):
+def send_alert(config, alert, img, dev, to_emails, prob):
     """Send Alert
 
     This function takes in the animal label, the image of the animal of
@@ -57,10 +57,11 @@ def send_alert(config, alert, img, dev, prob):
     config (dict): holds the values of username, password, host,
         dev/consumeremails for email setup and info for recipients.
     dev (int): integer value that determines what email message will be sent.
+    to_emails (list): Dev or consumer emails from config.
     """
     # Construct Email Content
     email_message = EmailMessage()
-    email_message['To'] = ', '.join(config.consumer_emails)
+    email_message['To'] = ', '.join(to_emails)
     email_message['from'] = config.username
     email_message['Subject'] = 'Alert!'
     email_message['X-Priority'] = '1'  # Urgency, 1 highest, 5 lowest

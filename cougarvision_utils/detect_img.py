@@ -155,10 +155,10 @@ def detect(images, config):  # pylint: disable=too-many-locals
                     if config.email_alerts is True:
                         dev = 0
                         send_alert(config, label, image_bytes,
-                                   dev, prob)
+                                   dev, config.consumer_emails, prob)
                         dev = 1
                         send_alert(config, label, image_bytes,
-                                   dev, prob)
+                                   dev, config.dev_emails, prob)
 
                 # Write Dataframe to csv
                 current_date = dt.now()
