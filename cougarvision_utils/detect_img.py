@@ -1,4 +1,4 @@
-'''Detect Img
+"""Detect Img
 
 This script defines the function responsible for classifying
 images based on a trained classifier and sending alerts to either
@@ -7,137 +7,162 @@ email or Earthranger as specified by the fetch_and_alert.yml config file.
 The defined function depends on local modules cropping.py, alert.py,
 post_event_er.py, and attach_image_er.py as well as some functions
 that must be imported from animl.
-'''
+"""
 
 from io import BytesIO
 from datetime import datetime as dt
-import re
-import sys
-import yaml
+import os
+import logging
 from PIL import Image
-from animl import parse_results, classify, split
+import animl
 from sageranger import is_target, attach_image, post_event
-from animl.detectMD import detect_MD_batch
 
 from cougarvision_utils.cropping import draw_bounding_box_on_image
-from cougarvision_utils.alert import smtp_setup, send_alert
+from cougarvision_utils.alert import send_alert
 
 
-with open("config/cameratraps.yml", 'r') as stream:
-    CAM_CONFIG = yaml.safe_load(stream)
-    sys.path.append(CAM_CONFIG['camera_traps_path'])
+def detect(images, config):  # pylint: disable=too-many-locals
+    """The function detects alert_targets.
 
-
-def detect(images, config, c_model, d_model):
-    '''
     This function takes in a dataframe of images and runs a detector model,
-    classifies the species of interest, and sends alerts either to email or an
-    interface called Earthranger
+    classifies the species of interest defined in the config yaml, and sends
+    alerts either to email or an interface called Earthranger.
 
     Args:
-    images: a nested array of information regarding each photo that is to be
-        run through the detector and is formatted
-        ['strikeforce id']['thumbnail url']['local file path']
-    config: the unpacked config values from fetch_and_alert.yml that contains
-        necessary parameters the function needs
-    '''
-    email_alerts = bool(config['email_alerts'])
-    er_alerts = bool(config['er_alerts'])
-    log_dir = config['log_dir']
-    checkpoint_f = config['checkpoint_frequency']
-    confidence = config['confidence']
-    classes = config['classes']
-    targets = config['alert_targets']
-    username = config['username']
-    password = config['password']
-    consumer_emails = config['consumer_emails']
-    dev_emails = config['dev_emails']
-    host = 'imap.gmail.com'
-    token = config['token']
-    authorization = config['authorization']
+        images(array): a nested array of information regarding each photo that
+          is to be run through the detector and is formatted
+          ['strikeforce id']['thumbnail url']['local file path']
+        config (ConfigInfo): the unpacked config values from
+            fetch_and_alert.yml that contains necessary parameters
+            the function needs.
+    """
+    # pylint: disable=too-many-nested-blocks
+    # pylint: disable=too-many-statements
+
     if len(images) > 0:
         # extract paths from dataframe
         image_paths = images[:, 2]
+        # detection.detect expects the image paths in a list
+        image_path_list = image_paths.tolist()
         # Run Detection
-        results = detect_MD_batch(d_model,
-                                  image_paths,
-                                  checkpoint_path=None,
-                                  confidence_threshold=confidence,
-                                  checkpoint_frequency=checkpoint_f,
-                                  results=None,
-                                  quiet=False,
-                                  image_size=None)
+        # confidendce and checkpoint frequency
+        conf = config.confidence
+        ch_f = config.checkpoint_frequency
+        results = animl.detect(config.detector_model_load,
+                               image_path_list,
+                               resize_width=1280,
+                               resize_height=1280,
+                               confidence_threshold=conf,
+                               checkpoint_frequency=ch_f,
+                               batch_size=4)
         # Parse results
-        data_frame = parse_results.from_MD(results, None, None)
+        data_frame = animl.parse_detections(results)
+        # single classification function checks for the file
+        # extension so we add it
+        data_frame["extension"] = data_frame["filepath"].str.extract(
+                                            r'(\.[^.]+)$',
+                                            expand=False).str.lower()
         # filter out all non animal detections
         if not data_frame.empty:
-            animal_df = split.getAnimals(data_frame)
-            other_df = split.getEmpty(data_frame)
+            animal_df = animl.get_animals(data_frame)
+
             # run classifier on animal detections if there are any
             if not animal_df.empty:
-                # create generator for images
-                predictions = classify.predict_species(animal_df, c_model,
-                                                       batch=4)
-                # Parse results
-                max_df = parse_results.from_classifier(animal_df,
-                                                       predictions,
-                                                       classes,
-                                                       None)
-                # Creates a data frame with all relevant data
-                cougars = max_df[max_df['prediction'].isin(targets)]
+                classifer_model = config.classifier_model_load
+                predictions_raw = animl.classify(classifer_model,
+                                                 animal_df,
+                                                 batch_size=4)
+                # single classification expects a list
+                class_list_series = config.class_list["species"].tolist()
+                preds = animl.single_classification(animal_df,
+                                                    None,
+                                                    predictions_raw,
+                                                    class_list_series)
+
+                cougars = preds[preds['prediction'].isin(config.alert_targets)]
                 # drops all detections with confidence less than threshold
-                cougars = cougars[cougars['conf'] >= confidence]
+                cougars = cougars[cougars['confidence'] >= config.confidence]
                 # reset dataframe index
                 cougars = cougars.reset_index(drop=True)
-                # create a row in the dataframe containing only the camera name
-                # flake8: disable-next
-                cougars['cam_name'] = cougars['file'].apply(lambda x: re.findall(r'[A-Z]\d+', x)[0])  # noqa: E501  # pylint: disable-msg=line-too-long
+                # create a row in datafra,e containing only the camera name
+                cougars["cam_name"
+                        ] = cougars["filepath"
+                                    ].str.extract(r'[Ii]mages\/([^\/_]+)')
                 # Sends alert for each cougar detection
                 for idx in range(len(cougars.index)):
                     label = cougars.at[idx, 'prediction']
-                    # uncomment this line to use conf value for dev email alert
-                    prob = str(cougars.at[idx, 'conf'])
-                    label = cougars.at[idx, 'class']
-                    img = Image.open(cougars.at[idx, 'file'])
+                    prob = str(cougars.at[idx, 'confidence'])
+                    img = Image.open(cougars.at[idx, 'filepath'])
                     draw_bounding_box_on_image(img,
-                                               cougars.at[idx, 'bbox2'],
-                                               cougars.at[idx, 'bbox1'],
+                                               cougars.at[idx, 'bbox_y'],
+                                               cougars.at[idx, 'bbox_x'],
                                                cougars.at[idx,
-                                                          'bbox2'] +
+                                                          'bbox_y'] +
                                                cougars.at[idx,
-                                                          'bbox4'],
+                                                          'bbox_h'],
                                                cougars.at[idx,
-                                                          'bbox1'] +
+                                                          'bbox_x'] +
                                                cougars.at[idx,
-                                                          'bbox3'],
+                                                          'bbox_w'],
                                                expansion=0,
                                                use_normalized_coordinates=True)
                     image_bytes = BytesIO()
                     img.save(image_bytes, format="JPEG")
                     img_byte = image_bytes.getvalue()
+
+                    labeled_img = config.path_to_labeled_output
+                    if config.visualize_output is True:
+                        os.makedirs(labeled_img, exist_ok=True)
+                        # get image names from orginal image list
+                        # created and returned in get_images
+                        name = images[idx][2]
+                        name = name.split('/')[-1]
+                        new_file_name = labeled_img + "/" + name
+
+                        with open(new_file_name, "wb") as folder:
+                            folder.write(img_byte)
+
                     cam_name = cougars.at[idx, 'cam_name']
-                    if label in targets and er_alerts is True:
-                        is_target(cam_name, token, authorization, label)
-                    # Email or Earthranger alerts as dictated in the config yml
+                    er_alerts = config.er_alerts
                     if er_alerts is True:
-                        event_id = post_event(label,
-                                              cam_name,
-                                              token,
-                                              authorization)
-                        response = attach_image(event_id,
-                                                img_byte,
-                                                token,
-                                                authorization,
-                                                label)
-                        print(response)
-                    if email_alerts is True:
-                        smtp_server = smtp_setup(username, password, host)
+                        # post an observation
+                        try:
+                            is_target(cam_name,
+                                      config.authorization,
+                                      label)
+                            logging.info("Posted observation to "
+                                         "earthranger.")
+                        except(IndexError, KeyError) as e:
+                            logging.warning("Error: %s", str(e))
+                            print(f"Index error: {e}")
+
+                        # post an event
+                        try:
+                            event_id = post_event(label,
+                                                  cam_name,
+                                                  config.authorization)
+                            response = attach_image(event_id,
+                                                    img_byte,
+                                                    config.authorization,
+                                                    label)
+                            logging.info("Posted event on earthranger with "
+                                         "associated img.")
+                            print(response)
+                        except(IndexError, KeyError) as e:
+                            logging.warning("Error: %s", str(e))
+                            print(f"Index error: {e}")
+
+                    if config.email_alerts is True:
                         dev = 0
-                        send_alert(label, image_bytes, smtp_server,
-                                   username, consumer_emails, dev, prob)
+                        send_alert(config, label, image_bytes,
+                                   dev, config.consumer_emails, prob)
                         dev = 1
-                        send_alert(label, image_bytes, smtp_server,
-                                   username, dev_emails, dev, prob)
+                        send_alert(config, label, image_bytes,
+                                   dev, config.dev_emails, prob)
+
                 # Write Dataframe to csv
-                date = "%m-%d-%Y_%H:%M:%S"
-                cougars.to_csv(f'{log_dir}dataframe_{dt.now().strftime(date)}')
+                current_date = dt.now()
+                formatted_dt = current_date.strftime("%m-%d-%Y_%H:%M:%S")
+                logs = config.log_dir
+                os.makedirs(logs, exist_ok=True)
+                cougars.to_csv(f'{logs}dataframe_{formatted_dt}')
